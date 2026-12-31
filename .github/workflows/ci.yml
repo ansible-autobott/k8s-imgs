@@ -1,0 +1,46 @@
+# The PR gate: lint, check that every changed image bumped its VERSION to an unreleased one, and build every changed
+# image without pushing it. Main only accepts merged PRs (branch protection), so a change reaches the release job
+# only after this passed. Mark `ci / verify` as a required check in the branch protection of main.
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the PR's run still going: its result is outdated.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # fetch-depth 0: the version check diffs against the base branch and reads the release tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Lint
+        run: make lint
+
+      - name: Check versions
+        run: make check-versions BASE="origin/${BASE_REF}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+
+      # Local platform only, to keep the PR fast; the release builds every platform.
+      - name: Build changed images
+        run: |
+          # An assignment first: a failing helper then fails the step instead of building nothing.
+          changed=$(zarf/scripts/changed-images.sh "origin/${BASE_REF}")
+          for name in $changed; do
+            zarf/scripts/build.sh "$name" load
+          done
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          REGISTRY: ghcr.io/${{ github.repository_owner }}

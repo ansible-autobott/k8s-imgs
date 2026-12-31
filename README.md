@@ -1,2 +1,32 @@
 # k8s-imgs
-repository containing images to be used in autobott k8s 
+
+Container images used in autobott k8s, published to `ghcr.io/ansible-autobott/<name>`.
+
+## How it works
+
+- Every image has its own folder at the repository root: `<name>/` holds the `Dockerfile`, a `VERSION` file
+  (`1.2.3`, no leading `v`), and whatever files the image copies in. The folder name is the image name. Any top-level
+  folder with a `Dockerfile` or a `VERSION` is an image; `zarf/` holds the build and release scripts.
+- `main` only accepts merged PRs. The PR check (`ci.yml`) lints, builds every changed image, and fails when an image
+  changed but its `VERSION` did not, or when the new `VERSION` was already released.
+- Every merge to `main` runs the release job (`release.yml`). For every image, it checks whether
+  `ghcr.io/ansible-autobott/<name>:<VERSION>` exists. If not, it builds it for `linux/amd64` and `linux/arm64`, pushes
+  it, and creates the git tag `<name>/v<VERSION>`. Images that exist are skipped, so a re-run only does what is
+  missing.
+
+A published version is never rebuilt. To ship any change, including a new base image, bump `VERSION`.
+
+## Add or change an image
+
+1. Create or edit `<name>/`.
+2. Set or bump `<name>/VERSION`.
+3. Run `make verify` and `make build image=<name>`.
+4. Open a PR. After it merges, the release job publishes the image.
+
+Run `make help` for every target.
+
+## Repository setup (once)
+
+1. Protect `main`: require a pull request, require the `ci / verify` check, and block direct pushes.
+2. After the first release of an image, set its ghcr package visibility (packages of an organization start private),
+   or give the cluster an image pull secret.
