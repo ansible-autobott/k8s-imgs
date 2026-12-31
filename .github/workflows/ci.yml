@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       # fetch-depth 0: the version check diffs against the base branch and reads the release tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,15 +33,23 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
 
-      # Local platform only, to keep the PR fast; the release builds every platform. Each image's test.sh, when it
-      # has one, runs against the build.
+      # QEMU runs the arm64 builds and tests on the amd64 runner.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+
+      # Every platform the release pushes, so an arm64 build or runtime failure shows before the merge. Each image's
+      # test.sh, when it has one, runs against each build (arm64 under QEMU).
       - name: Build and test changed images
         run: |
           # An assignment first: a failing helper then fails the step instead of building nothing.
           changed=$(zarf/scripts/changed-images.sh "origin/${BASE_REF}")
           for name in $changed; do
-            zarf/scripts/build.sh "$name" load
-            zarf/scripts/test.sh "$name"
+            for platform in linux/amd64 linux/arm64; do
+              echo "::group::$name $platform"
+              LOAD_PLATFORM="$platform" zarf/scripts/build.sh "$name" load
+              zarf/scripts/test.sh "$name"
+              echo "::endgroup::"
+            done
           done
         env:
           BASE_REF: ${{ github.base_ref }}
