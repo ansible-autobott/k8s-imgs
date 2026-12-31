@@ -210,7 +210,8 @@ check "sigterm" sigterm
 # The tenant alice (uid 10001) with a password and an ed25519 key; an RSA key that must be refused. The client is an
 # Alpine container with openssh-client and sshpass on the same docker network.
 password='correct horse battery staple'
-mkdir -p "${tmp}/client" "${tmp}/data" "${tmp}/etc-keyonly"
+# empty: mounted read-only over /dev/shm and /dev/mqueue, which the runtime would otherwise give the tenant writable.
+mkdir -p "${tmp}/client" "${tmp}/data" "${tmp}/etc-keyonly" "${tmp}/empty"
 ssh-keygen -q -t ed25519 -N '' -C alice -f "${tmp}/client/id_ed25519"
 ssh-keygen -q -t rsa -b 3072 -N '' -C alice-rsa -f "${tmp}/client/id_rsa"
 cat "${tmp}/client/id_ed25519.pub" "${tmp}/client/id_rsa.pub" >"${tmp}/etc/authorized_keys"
@@ -274,6 +275,8 @@ start_sshd() {
 		-v "${tmp}/etc/authorized_keys:/etc/ssh/authorized_keys/alice:ro" \
 		-v "${tmp}/etc/host.pub:/etc/ssh/hostkeys/ssh_host_ed25519_key.pub:ro" \
 		-v "${tmp}/run:/run/agent:ro" \
+		-v "${tmp}/empty:/dev/shm:ro" \
+		-v "${tmp}/empty:/dev/mqueue:ro" \
 		"${image}" >/dev/null
 	wait_for 10 sftp_key "pwd"
 }
@@ -346,7 +349,8 @@ socket_protected() {
 writes_outside_data() {
 	local dir
 	sftp_key "pwd" >/dev/null || { echo "no login at all"; return 1; }
-	for dir in /tmp /etc /; do
+	# /dev/shm and /dev/mqueue: the container runtime mounts both writable, even with a read-only root filesystem.
+	for dir in /tmp /etc / /dev/shm /dev/mqueue; do
 		! sftp_key "put /c/upload.txt ${dir}/upload.txt" >/dev/null 2>&1 || { echo "wrote into ${dir}"; return 1; }
 	done
 }

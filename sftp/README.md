@@ -30,6 +30,7 @@ mode 0444 (a Secret's `subPath` mount), unless stated otherwise.
 | `/etc/ssh/authorized_keys/<tenant>` | the tenant's ed25519 public keys |
 | `/etc/ssh/hostkeys/ssh_host_ed25519_key.pub` | the **public** host key only |
 | `/run/agent` | the shared socket folder (an `emptyDir`), **read-only** here |
+| `/dev/shm`, `/dev/mqueue` | an empty `emptyDir`, **read-only**: the container runtime mounts both writable even with a read-only root filesystem, which would give the tenant a place to write outside `/data` |
 
 **`agent`** (command: `/usr/bin/agent-launcher /run/agent/agent.sock /etc/ssh/hostkeys/ssh_host_ed25519_key`):
 
