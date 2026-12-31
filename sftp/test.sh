@@ -42,7 +42,7 @@ docker create --name sftp-test-export "${image}" >/dev/null
 docker export sftp-test-export | tar -t >"${tmp}/files.txt"
 docker rm sftp-test-export >/dev/null
 
-binaries="usr/sbin/sshd usr/libexec/sshd-session usr/libexec/sshd-auth usr/bin/ssh-agent usr/bin/ssh-add usr/bin/agent-launcher"
+binaries="usr/sbin/sshd usr/libexec/sshd-session usr/libexec/sshd-auth usr/bin/ssh-agent usr/bin/ssh-add usr/bin/agent-launcher sbin/nologin"
 
 has_binaries() {
 	local missing=0 f
@@ -70,6 +70,14 @@ has_no_openssl() {
 	grep -q ', without OpenSSL' <<<"${version}" || { echo "built with OpenSSL: ${version}"; return 1; }
 }
 
+# sshd refuses a user whose login shell does not exist: the image ships a nologin, which only refuses.
+nologin_refuses() {
+	local out code=0
+	out=$(docker run --rm --entrypoint /sbin/nologin "${image}" 2>&1) || code=$?
+	[ "${code}" -eq 1 ] || { echo "exit ${code}, want 1"; return 1; }
+	grep -q 'not available' <<<"${out}" || { echo "output: ${out}"; return 1; }
+}
+
 default_user_is_nonroot() {
 	[ "$(docker image inspect --format '{{.Config.User}}' "${image}")" = "65532:65532" ]
 }
@@ -77,6 +85,7 @@ default_user_is_nonroot() {
 check "binaries present" has_binaries
 check "no shell" has_no_shell
 check "no openssl" has_no_openssl
+check "nologin refuses" nologin_refuses
 check "nonroot default user" default_user_is_nonroot
 
 #==========================================================================================
@@ -194,5 +203,201 @@ check "bad key fails" bad_key_fails
 check "other uid refused" other_uid_refused
 check "usage" usage
 check "sigterm" sigterm
+
+#==========================================================================================
+#  SFTP end to end: the sshd and agent containers as the vhosts role will run them
+#==========================================================================================
+# The tenant alice (uid 10001) with a password and an ed25519 key; an RSA key that must be refused. The client is an
+# Alpine container with openssh-client and sshpass on the same docker network.
+password='correct horse battery staple'
+mkdir -p "${tmp}/client" "${tmp}/data" "${tmp}/etc-keyonly"
+ssh-keygen -q -t ed25519 -N '' -C alice -f "${tmp}/client/id_ed25519"
+ssh-keygen -q -t rsa -b 3072 -N '' -C alice-rsa -f "${tmp}/client/id_rsa"
+cat "${tmp}/client/id_ed25519.pub" "${tmp}/client/id_rsa.pub" >"${tmp}/etc/authorized_keys"
+cp "${tmp}/keys/host.pub" "${tmp}/etc/host.pub"
+echo "upload me" >"${tmp}/client/upload.txt"
+
+# SHA-512 crypt with 656000 rounds, as the role writes it (perl's crypt is the host libc's).
+hash=$(perl -e 'print crypt($ARGV[0], q{$6$rounds=656000$sftptestsalt0000$})' "${password}")
+
+# sshd_config: the role's (vhosts templates/secret.yaml.j2), with the host key from the agent. PerSourcePenalties is
+# off in the test only: every client comes from the same address, and the failed logins the test makes on purpose
+# would otherwise lock the next cases out.
+write_sshd_config() { # write_sshd_config <file> <PasswordAuthentication yes|no>
+	cat >"$1" <<EOF
+Port 2222
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key.pub
+HostKeyAgent /run/agent/agent.sock
+PidFile none
+UsePAM no
+PermitRootLogin no
+AllowUsers alice
+PubkeyAuthentication yes
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+PasswordAuthentication $2
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+StrictModes yes
+Subsystem sftp internal-sftp
+ForceCommand internal-sftp -d /data
+DisableForwarding yes
+PermitTTY no
+PermitTunnel no
+PermitUserRC no
+PermitUserEnvironment no
+LogLevel VERBOSE
+PerSourcePenalties no
+EOF
+}
+write_sshd_config "${tmp}/etc/sshd_config" yes
+printf 'root:!::0:::::\nalice:%s::0:::::\n' "${hash}" >"${tmp}/etc/shadow"
+write_sshd_config "${tmp}/etc-keyonly/sshd_config" no
+printf 'root:!::0:::::\nalice:*::0:::::\n' >"${tmp}/etc-keyonly/shadow"
+as_root sh -c "chown 0:0 /t/etc/* /t/etc-keyonly/* && chmod 0444 /t/etc/* /t/etc-keyonly/* \
+	&& chown ${uid}:${uid} /t/data && chmod 0750 /t/data"
+
+docker network create sftp-test-net >/dev/null
+docker build -q -t sftp-test-client:local - >/dev/null <<EOF
+FROM ${helper_image}
+RUN apk add --no-cache openssh-client-default sshpass
+EOF
+
+# start_sshd <config-folder>: the sshd container, with the config, shadow of <config-folder> and the rest of etc/.
+start_sshd() {
+	docker rm -f sftp-test-sshd >/dev/null 2>&1 || true
+	docker run -d --name sftp-test-sshd --network sftp-test-net "${hardening[@]}" \
+		-v "${tmp}/data:/data" \
+		-v "$1/sshd_config:/etc/ssh/sshd_config:ro" \
+		-v "$1/shadow:/etc/shadow:ro" \
+		-v "${tmp}/etc/passwd:/etc/passwd:ro" \
+		-v "${tmp}/etc/group:/etc/group:ro" \
+		-v "${tmp}/etc/authorized_keys:/etc/ssh/authorized_keys/alice:ro" \
+		-v "${tmp}/etc/host.pub:/etc/ssh/hostkeys/ssh_host_ed25519_key.pub:ro" \
+		-v "${tmp}/run:/run/agent:ro" \
+		"${image}" >/dev/null
+	wait_for 10 sftp_key "pwd"
+}
+
+# sftp_password <password> <batch>, sftp_key <batch> [key]: one SFTP session with the batch commands on stdin. A
+# failing command fails the session (sftp -b). The client keeps known_hosts in its folder across sessions. sftp -b
+# turns BatchMode on, which disables password prompts: the earlier -o BatchMode=no wins (ssh keeps the first value).
+sftp_password() {
+	docker run --rm -i --network sftp-test-net -v "${tmp}/client:/c" -e SSHPASS="$1" sftp-test-client:local \
+		sshpass -e sftp -o BatchMode=no -b - -P 2222 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/c/known_hosts \
+		-o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=5 \
+		alice@sftp-test-sshd <<<"$2"
+}
+sftp_key() {
+	docker run --rm -i --network sftp-test-net -v "${tmp}/client:/c" sftp-test-client:local \
+		sftp -b - -P 2222 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/c/known_hosts \
+		-o PreferredAuthentications=publickey -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 \
+		-i "/c/${2:-id_ed25519}" alice@sftp-test-sshd <<<"$1"
+}
+
+password_login() {
+	sftp_password "${password}" "pwd" >/dev/null || { echo "the right password failed"; return 1; }
+	! sftp_password "not the password" "pwd" >/dev/null 2>&1 || { echo "a wrong password logged in"; return 1; }
+}
+
+ed25519_key_login() {
+	sftp_key "pwd" >/dev/null
+}
+
+rsa_key_refused() {
+	sftp_key "pwd" >/dev/null || { echo "the ed25519 key fails too"; return 1; }
+	! sftp_key "pwd" id_rsa >/dev/null 2>&1
+}
+
+host_key_matches() {
+	local stored expected
+	stored=$(awk '{print $2, $3}' "${tmp}/client/known_hosts" | sort -u)
+	expected=$(cut -d' ' -f1,2 "${tmp}/keys/host.pub")
+	[ "${stored}" = "${expected}" ] || { echo "known_hosts: ${stored}"; return 1; }
+}
+
+no_private_key_visible() {
+	local listing
+	listing=$(sftp_key "ls -1 /etc/ssh/hostkeys") || return 1
+	grep -q 'ssh_host_ed25519_key.pub' <<<"${listing}" || { echo "no public key listed: ${listing}"; return 1; }
+	! grep -qE 'ssh_host_ed25519_key$' <<<"${listing}" || { echo "private key listed"; return 1; }
+	! sftp_key "get /etc/ssh/hostkeys/ssh_host_ed25519_key /tmp/k" >/dev/null 2>&1 || { echo "got the key"; return 1; }
+}
+
+no_agent_process_visible() {
+	local pids batch pid
+	sftp_key "pwd" >/dev/null || { echo "no login at all"; return 1; }
+	# Observed with OpenSSH 10.7p2 under docker: the session gets "Permission denied" for /proc and everything in
+	# it. That passes. If /proc ever becomes readable, no cmdline in it may name ssh-agent.
+	pids=$(sftp_key "ls -1 /proc" 2>/dev/null | grep -oE '(^|/)[0-9]+$' | tr -d /) || pids=$(seq 1 64)
+	batch=""
+	for pid in ${pids}; do
+		batch+="-get /proc/${pid}/cmdline /c/cmdline-${pid}"$'\n'
+	done
+	sftp_key "${batch}" >/dev/null 2>&1 || true
+	! cat "${tmp}"/client/cmdline-* 2>/dev/null | tr '\0' ' ' | grep -q ssh-agent || { echo "ssh-agent visible"; return 1; }
+}
+
+socket_protected() {
+	! sftp_key "rm /run/agent/agent.sock" >/dev/null 2>&1 || { echo "removed the socket"; return 1; }
+	! sftp_key "put /c/upload.txt /run/agent/x" >/dev/null 2>&1 || { echo "wrote into the socket folder"; return 1; }
+	sftp_key "pwd" >/dev/null || { echo "no login after the attempts"; return 1; }
+}
+
+writes_outside_data() {
+	local dir
+	sftp_key "pwd" >/dev/null || { echo "no login at all"; return 1; }
+	for dir in /tmp /etc /; do
+		! sftp_key "put /c/upload.txt ${dir}/upload.txt" >/dev/null 2>&1 || { echo "wrote into ${dir}"; return 1; }
+	done
+}
+
+upload_owner() {
+	sftp_key "put /c/upload.txt /data/upload.txt" >/dev/null || return 1
+	local owner
+	# the tenant's folder is 0750: only root (or the tenant) can look inside
+	owner=$(as_root stat -c %u /t/data/upload.txt)
+	[ "${owner}" = "${uid}" ] || { echo "owner ${owner}"; return 1; }
+}
+
+starts_in_data() {
+	sftp_key "pwd" | grep -q 'Remote working directory: /data$'
+}
+
+agent_down() {
+	docker stop -t 5 sftp-test-agent >/dev/null
+	! sftp_key "pwd" >/dev/null 2>&1 || { echo "logged in without the agent"; return 1; }
+	docker start sftp-test-agent >/dev/null
+	wait_for 10 sftp_key "pwd" || { echo "no login after the agent came back"; return 1; }
+}
+
+key_only_tenant() {
+	start_sshd "${tmp}/etc-keyonly" || { echo "sshd did not start"; return 1; }
+	! sftp_password "${password}" "pwd" >/dev/null 2>&1 || { echo "the password logged in"; return 1; }
+	! sftp_password "*" "pwd" >/dev/null 2>&1 || { echo "the password * logged in"; return 1; }
+	sftp_key "pwd" >/dev/null || { echo "the key failed"; return 1; }
+}
+
+# The sigterm case stopped the agent: start it again, then sshd.
+docker start sftp-test-agent >/dev/null
+wait_for 10 agent_keys "${tmp}/run"
+if start_sshd "${tmp}/etc"; then
+	echo "sshd started"
+else
+	echo "❌ sshd did not start: $(docker logs sftp-test-sshd 2>&1 | tail -n 5 | tr '\n' ' ')"
+	fail=1
+fi
+
+check "password login" password_login
+check "ed25519 key login" ed25519_key_login
+check "rsa key refused" rsa_key_refused
+check "host key matches" host_key_matches
+check "no private key visible" no_private_key_visible
+check "no agent process visible" no_agent_process_visible
+check "socket protected" socket_protected
+check "writes outside data" writes_outside_data
+check "upload owner" upload_owner
+check "starts in data" starts_in_data
+check "agent down" agent_down
+check "key-only tenant" key_only_tenant
 
 exit "${fail}"
