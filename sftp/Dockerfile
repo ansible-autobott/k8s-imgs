@@ -36,8 +36,13 @@ RUN ./configure \
     && make -j"$(nproc)" sshd sshd-session sshd-auth ssh-agent ssh-add \
     && strip sshd sshd-session sshd-auth ssh-agent ssh-add
 
+# The agent container's entrypoint (no shell in the image to start the agent and load the key).
+COPY agent-launcher.c /src/launcher/
+RUN gcc -static -Os -Wall -Wextra -Werror -o agent-launcher launcher/agent-launcher.c \
+    && strip agent-launcher
+
 # Fail the build when a binary is not static: distroless/static has no libc to load.
-RUN for b in sshd sshd-session sshd-auth ssh-agent ssh-add; do \
+RUN for b in sshd sshd-session sshd-auth ssh-agent ssh-add agent-launcher; do \
         file "$b" | grep -Eq 'statically linked|static-pie linked' || { file "$b"; exit 1; }; \
     done
 
@@ -48,7 +53,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 
 COPY --from=build /src/sshd /usr/sbin/sshd
 COPY --from=build /src/sshd-session /src/sshd-auth /usr/libexec/
-COPY --from=build /src/ssh-agent /src/ssh-add /usr/bin/
+COPY --from=build /src/ssh-agent /src/ssh-add /src/agent-launcher /usr/bin/
 
 USER 65532:65532
 EXPOSE 2222
