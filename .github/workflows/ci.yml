@@ -33,13 +33,15 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
 
-      # Local platform only, to keep the PR fast; the release builds every platform.
-      - name: Build changed images
+      # Local platform only, to keep the PR fast; the release builds every platform. Each image's test.sh, when it
+      # has one, runs against the build.
+      - name: Build and test changed images
         run: |
           # An assignment first: a failing helper then fails the step instead of building nothing.
           changed=$(zarf/scripts/changed-images.sh "origin/${BASE_REF}")
           for name in $changed; do
             zarf/scripts/build.sh "$name" load
+            zarf/scripts/test.sh "$name"
           done
         env:
           BASE_REF: ${{ github.base_ref }}

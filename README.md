@@ -7,6 +7,8 @@ Container images used in autobott k8s, published to `ghcr.io/ansible-autobott/<n
 - Every image has its own folder at the repository root: `<name>/` holds the `Dockerfile`, a `VERSION` file
   (`1.2.3`, no leading `v`), and whatever files the image copies in. The folder name is the image name. Any top-level
   folder with a `Dockerfile` or a `VERSION` is an image; `zarf/` holds the build and release scripts.
+- An image may have a `test.sh`: it gets the reference of the local build as its only argument and exits non-zero
+  when a case fails. `make test image=<name>` and the PR check build the image and run it.
 - `main` only accepts merged PRs. The PR check (`ci.yml`) lints, builds every changed image, and fails when an image
   changed but its `VERSION` did not, or when the new `VERSION` was already released.
 - Every merge to `main` runs the release job (`release.yml`). For every image, it checks whether

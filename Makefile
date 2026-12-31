@@ -36,11 +36,18 @@ build-all: ## build every image for the local platform into the local docker
 # The branch a PR merges into; check-versions compares HEAD against it.
 BASE ?= origin/main
 
-.PHONY: lint check-versions verify
+.PHONY: lint check-versions verify test test-all
 
-lint: ## lint every Dockerfile with hadolint and every script with shellcheck
+lint: ## lint every Dockerfile with hadolint and every script (zarf/scripts, <image>/test.sh) with shellcheck
 	@for f in $$(zarf/scripts/list-images.sh | sed "s|$$|/Dockerfile|"); do echo "hadolint $$f"; docker run --rm -i $(HADOLINT_IMAGE) < "$$f" || exit 1; done
-	@docker run --rm -v "$(CURDIR):/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) zarf/scripts/*.sh
+	@docker run --rm -v "$(CURDIR):/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) zarf/scripts/*.sh $$(ls */test.sh 2>/dev/null)
+
+# An image may have a test.sh, run with the image reference of the local build: it exits non-zero when a case fails.
+test: build ## build one image, then run its test.sh, if it has one (image=<name>)
+	@zarf/scripts/test.sh "$(image)"
+
+test-all: ## build and test every image
+	@images=$$(zarf/scripts/list-images.sh) && for name in $$images; do zarf/scripts/build.sh "$$name" load && zarf/scripts/test.sh "$$name" || exit 1; done
 
 check-versions: ## check every changed image bumped its VERSION to an unreleased one (BASE=origin/main)
 	@git fetch --quiet --tags origin 2>/dev/null || echo ">> could not fetch tags, checking against local tags"
