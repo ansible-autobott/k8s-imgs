@@ -153,10 +153,14 @@ stale_socket() {
 	serves_host_key "${tmp}/run"
 }
 
+bad_agent_stopped() {
+	[ "$(docker inspect -f '{{.State.Running}}' sftp-test-agent-bad)" = false ]
+}
+
 bad_key_fails() {
 	local code
 	start_agent sftp-test-agent-bad "${tmp}/run-bad" "${tmp}/keys/empty"
-	wait_for 10 sh -c '[ "$(docker inspect -f "{{.State.Running}}" sftp-test-agent-bad)" = false ]' ||
+	wait_for 10 bad_agent_stopped ||
 		{ echo "still running after 10 s"; return 1; }
 	code=$(docker inspect -f '{{.State.ExitCode}}' sftp-test-agent-bad)
 	# 1 is the launcher's own failure; 127 would mean it never ran
