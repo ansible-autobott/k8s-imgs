@@ -1,34 +1,28 @@
 # k8s-imgs
 
-Container images used in autobott k8s, published to `ghcr.io/ansible-autobott/<name>`.
+Container images for the services that [autobott](https://github.com/ansible-autobott) deploys on Kubernetes. Every
+image runs as non-root on a read-only root filesystem, for `linux/amd64` and `linux/arm64`.
 
-## How it works
+## Images
 
-- Every image has its own folder at the repository root: `<name>/` holds the `Dockerfile`, a `VERSION` file
-  (`1.2.3`, no leading `v`), and whatever files the image copies in. The folder name is the image name. Any top-level
-  folder with a `Dockerfile` or a `VERSION` is an image; `zarf/` holds the build and release scripts.
-- An image may have a `test.sh`: it gets the reference of the local build as its only argument and exits non-zero
-  when a case fails. `make test image=<name>` and the PR check build the image and run it.
-- `main` only accepts merged PRs. The PR check (`ci.yml`) lints, builds every changed image, and fails when an image
-  changed but its `VERSION` did not, or when the new `VERSION` was already released.
-- Every merge to `main` runs the release job (`release.yml`). For every image, it checks whether
-  `ghcr.io/ansible-autobott/<name>:<VERSION>` exists. If not, it builds it for `linux/amd64` and `linux/arm64`, pushes
-  it, and creates the git tag `<name>/v<VERSION>`. Images that exist are skipped, so a re-run only does what is
-  missing.
+- [`sftp`](sftp/README.md): an OpenSSH SFTP server that locks each tenant into their own folder. Static and
+  distroless, about 3 MB compressed.
+- [`php-nginx`](php-nginx/README.md): nginx and PHP-FPM 8.4 in one container, for PHP sites such as WordPress.
+- [`hello-world`](hello-world/README.md): prints one line, to test the build and release pipeline.
 
-A published version is never rebuilt. To ship any change, including a new base image, bump `VERSION`.
+Each image's README explains how to run it in a pod: the mounts, the settings, and what its tests check.
 
-## Add or change an image
+## Quick start
 
-1. Create or edit `<name>/`.
-2. Set or bump `<name>/VERSION`.
-3. Run `make verify` and `make build image=<name>`.
-4. Open a PR. After it merges, the release job publishes the image.
+Images are published to `ghcr.io/ansible-autobott/<name>:<version>`. The version of each image is in its `VERSION`
+file, and every release has the git tag `<name>/v<version>`.
 
-Run `make help` for every target.
+```sh
+docker run --rm ghcr.io/ansible-autobott/hello-world:0.1.0
+```
 
-## Repository setup (once)
+The packages are public, so a cluster pulls them without an image pull secret.
 
-1. Protect `main`: require a pull request, require the `ci / verify` check, and block direct pushes.
-2. After the first release of an image, set its ghcr package visibility (packages of an organization start private),
-   or give the cluster an image pull secret.
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md).
