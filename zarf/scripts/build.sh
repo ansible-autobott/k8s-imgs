@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build one image from the folder <NAME>/ and tag it <REGISTRY>/<NAME>:<VERSION>.
-#   load: build for one platform into the local docker (make build, the PR check): the local platform, or
-#         LOAD_PLATFORM (e.g. linux/arm64, which needs QEMU on an amd64 host)
+#   load: build for the local platform into the local docker (make build, the PR check)
 #   push: build for every platform in PLATFORMS and push to the registry (the release job only)
 set -euo pipefail
 
@@ -26,12 +25,7 @@ args=(
 )
 
 case "${mode}" in
-load)
-	if [ -n "${LOAD_PLATFORM:-}" ]; then
-		args+=(--platform "${LOAD_PLATFORM}")
-	fi
-	docker buildx build "${args[@]}" --load "${dir}"
-	;;
+load) docker buildx build "${args[@]}" --load "${dir}" ;;
 push) docker buildx build "${args[@]}" --platform "${platforms}" --push "${dir}" ;;
 *)
 	echo "unknown mode \"${mode}\": use load or push"
