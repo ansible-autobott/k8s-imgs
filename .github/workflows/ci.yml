@@ -1,6 +1,7 @@
-# The PR gate: lint, check that every changed image bumped its VERSION to an unreleased one, and build every changed
-# image without pushing it. Main only accepts merged PRs (branch protection), so a change reaches the release job
-# only after this passed. Mark `ci / verify` as a required check in the branch protection of main.
+# The PR gate: lint, check that every changed image bumped its VERSION to an unreleased one, and build and test every
+# changed image, without pushing it, on each platform the release pushes. Main only accepts merged PRs (branch
+# protection), so a change reaches the release job only after this passed. Mark `ci / verify`, `ci / images
+# (linux/amd64)` and `ci / images (linux/arm64)` as required checks in the branch protection of main.
 name: ci
 
 on:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       # fetch-depth 0: the version check diffs against the base branch and reads the release tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,13 +34,35 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
 
-      # Local platform only, to keep the PR fast; the release builds every platform.
-      - name: Build changed images
+  # One native runner per platform. Not QEMU: its user-mode emulation cannot install the seccomp filter of sshd's
+  # pre-login sandbox, so an emulated arm64 sshd refuses every connection and the test would prove nothing.
+  images:
+    name: images (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # fetch-depth 0: the list of changed images diffs against the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Each image's test.sh, when it has one, runs against the native build.
+      - name: Build and test changed images
         run: |
           # An assignment first: a failing helper then fails the step instead of building nothing.
           changed=$(zarf/scripts/changed-images.sh "origin/${BASE_REF}")
           for name in $changed; do
             zarf/scripts/build.sh "$name" load
+            zarf/scripts/test.sh "$name"
           done
         env:
           BASE_REF: ${{ github.base_ref }}
