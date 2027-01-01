@@ -29,6 +29,9 @@ Run `make help` for every target.
 
 ## Repository setup (once)
 
-1. Protect `main`: require a pull request, require the `ci / verify` check, and block direct pushes.
-2. After the first release of an image, set its ghcr package visibility (packages of an organization start private),
-   or give the cluster an image pull secret.
+1. Protect `main`: require a pull request, require the checks `ci / verify`, `ci / images (linux/amd64)` and
+   `ci / images (linux/arm64)`, and block direct pushes.
+
+Package visibility needs no setup: every image carries the label `org.opencontainers.image.source` with this
+repository's URL, so its ghcr package is linked to the repository and takes over the repository's visibility on the
+first push. This repository is public, so every image is public, and the cluster needs no image pull secret.
