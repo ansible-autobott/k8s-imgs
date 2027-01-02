@@ -23,7 +23,7 @@ list: ## list every image with its VERSION
 	@for name in $$(zarf/scripts/list-images.sh); do printf '%-30s %s\n' "$$name" "$$(cat $$name/VERSION)"; done
 
 build: ## build one image for the local platform into the local docker (image=<name>)
-	@[ "$(image)" ] || ( echo ">> image is not set, usage: make build image=hello-world"; exit 1 )
+	@[ "$(image)" ] || ( echo ">> image is not set, usage: make build image=sftp"; exit 1 )
 	@zarf/scripts/list-images.sh | grep -qxF "$(image)" || ( echo ">> $(image) is not an image folder"; exit 1 )
 	@zarf/scripts/build.sh "$(image)" load
 
