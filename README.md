@@ -8,6 +8,8 @@ image runs as non-root on a read-only root filesystem, for `linux/amd64` and `li
 - [`sftp`](sftp/README.md): an OpenSSH SFTP server that locks each tenant into their own folder. Static and
   distroless, about 3 MB compressed.
 - [`php-nginx`](php-nginx/README.md): nginx and PHP-FPM 8.4 in one container, for PHP sites such as WordPress.
+- [`borgmatic`](borgmatic/README.md): borgmatic, borg and the MariaDB and PostgreSQL clients, running as any uid on a
+  read-only root, for backup CronJobs.
 
 Each image's README explains how to run it in a pod: the mounts, the settings, and what its tests check.
 
